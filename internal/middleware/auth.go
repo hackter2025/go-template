@@ -1,8 +1,8 @@
 package middleware
 
 import (
-	"go-template-backend/internal/app/auth"
-	"go-template-backend/internal/util"
+	"e-document-backend/internal/app/auth"
+	"e-document-backend/internal/util"
 	"strings"
 
 	"github.com/labstack/echo/v4"

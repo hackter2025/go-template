@@ -1,8 +1,8 @@
 package user
 
 import (
-	"go-template-backend/internal/domain"
-	"go-template-backend/internal/util"
+	"e-document-backend/internal/domain"
+	"e-document-backend/internal/util"
 	"strconv"
 
 	"github.com/labstack/echo/v4"
@@ -30,7 +30,19 @@ func (h *Handler) RegisterRoutes(e *echo.Group, authMiddleware echo.MiddlewareFu
 	users.DELETE("/:id", h.DeleteUser)
 }
 
-// CreateUser handles POST /users
+// CreateUser godoc
+//
+//	@Summary		Create a new user
+//	@Description	Create a new user account
+//	@Tags			Users
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			body	body		domain.CreateUserRequest	true	"User information"
+//	@Success		201		{object}	util.Response{data=domain.UserResponse}
+//	@Failure		400		{object}	util.Response
+//	@Failure		401		{object}	util.Response
+//	@Router			/v1/users [post]
 func (h *Handler) CreateUser(c echo.Context) error {
 	var req domain.CreateUserRequest
 
@@ -38,9 +50,9 @@ func (h *Handler) CreateUser(c echo.Context) error {
 		return util.HandleError(c, util.ErrorResponse("Invalid request body", util.INVALID_INPUT, 400, err.Error()))
 	}
 
-	// Validate request
-	if req.Username == "" || req.Email == "" || req.Password == "" {
-		return util.HandleError(c, util.ErrorResponse("Validation failed", util.MISSING_REQUIRED_FIELD, 400, "Username, email, and password are required"))
+	// Validate request using validator
+	if err := util.ValidateStruct(&req); err != nil {
+		return util.HandleError(c, err)
 	}
 
 	user, err := h.service.CreateUser(c.Request().Context(), req)
@@ -51,11 +63,26 @@ func (h *Handler) CreateUser(c echo.Context) error {
 	return util.OKResponse(c, "User created successfully", user, 201)
 }
 
-// GetAllUsers handles GET /users
+// GetAllUsers godoc
+//
+//	@Summary		Get all users
+//	@Description	Get list of all users with pagination and search
+//	@Tags			Users
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			page	query		int		false	"Page number"	default(1)
+//	@Param			limit	query		int		false	"Items per page"	default(10)
+//	@Param			search	query		string	false	"Search by username or email"
+//	@Success		200		{object}	util.Response{data=util.PaginatedData}
+//	@Failure		401		{object}	util.Response
+//	@Failure		500		{object}	util.Response
+//	@Router			/v1/users [get]
 func (h *Handler) GetAllUsers(c echo.Context) error {
 	// Get pagination params from query
 	page := c.QueryParam("page")
 	limit := c.QueryParam("limit")
+	search := c.QueryParam("search")
 
 	// Default values
 	pageNum := 1
@@ -75,7 +102,13 @@ func (h *Handler) GetAllUsers(c echo.Context) error {
 		}
 	}
 
-	users, total, err := h.service.GetAllUsers(c.Request().Context(), pageNum, limitNum)
+	// Get current user ID from JWT context
+	currentUserID := ""
+	if userID := c.Get("user_id"); userID != nil {
+		currentUserID = userID.(string)
+	}
+
+	users, total, err := h.service.GetAllUsers(c.Request().Context(), pageNum, limitNum, search, currentUserID)
 	if err != nil {
 		return util.HandleError(c, err)
 	}
@@ -92,7 +125,19 @@ func (h *Handler) GetAllUsers(c echo.Context) error {
 	return util.OKResponseWithPagination(c, "Users retrieved successfully", users, pagination)
 }
 
-// GetUserByID handles GET /users/:id
+// GetUserByID godoc
+//
+//	@Summary		Get user by ID
+//	@Description	Get detailed information of a specific user
+//	@Tags			Users
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"User ID"
+//	@Success		200	{object}	util.Response{data=domain.UserResponse}
+//	@Failure		401	{object}	util.Response
+//	@Failure		404	{object}	util.Response
+//	@Router			/v1/users/{id} [get]
 func (h *Handler) GetUserByID(c echo.Context) error {
 	id := c.Param("id")
 
@@ -104,13 +149,32 @@ func (h *Handler) GetUserByID(c echo.Context) error {
 	return util.OKResponse(c, "User retrieved successfully", user)
 }
 
-// UpdateUser handles PUT /users/:id
+// UpdateUser godoc
+//
+//	@Summary		Update user
+//	@Description	Update user information
+//	@Tags			Users
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string						true	"User ID"
+//	@Param			body	body		domain.UpdateUserRequest	true	"Updated user information"
+//	@Success		200		{object}	util.Response{data=domain.UserResponse}
+//	@Failure		400		{object}	util.Response
+//	@Failure		401		{object}	util.Response
+//	@Failure		404		{object}	util.Response
+//	@Router			/v1/users/{id} [put]
 func (h *Handler) UpdateUser(c echo.Context) error {
 	id := c.Param("id")
 
 	var req domain.UpdateUserRequest
 	if err := c.Bind(&req); err != nil {
 		return util.HandleError(c, util.ErrorResponse("Invalid request body", util.INVALID_INPUT, 400, err.Error()))
+	}
+
+	// Validate request using validator
+	if err := util.ValidateStruct(&req); err != nil {
+		return util.HandleError(c, err)
 	}
 
 	user, err := h.service.UpdateUser(c.Request().Context(), id, req)
@@ -121,7 +185,19 @@ func (h *Handler) UpdateUser(c echo.Context) error {
 	return util.OKResponse(c, "User updated successfully", user)
 }
 
-// DeleteUser handles DELETE /users/:id
+// DeleteUser godoc
+//
+//	@Summary		Delete user
+//	@Description	Delete a user account
+//	@Tags			Users
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"User ID"
+//	@Success		200	{object}	util.Response
+//	@Failure		401	{object}	util.Response
+//	@Failure		404	{object}	util.Response
+//	@Router			/v1/users/{id} [delete]
 func (h *Handler) DeleteUser(c echo.Context) error {
 	id := c.Param("id")
 

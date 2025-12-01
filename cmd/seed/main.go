@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"go-template-backend/internal/app/user"
-	"go-template-backend/internal/config"
-	"go-template-backend/internal/domain"
-	"go-template-backend/internal/logger"
-	"go-template-backend/internal/platform/mongodb"
+	"e-document-backend/internal/app/user"
+	"e-document-backend/internal/config"
+	"e-document-backend/internal/domain"
+	"e-document-backend/internal/logger"
+	"e-document-backend/internal/platform/mongodb"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -32,13 +32,12 @@ func main() {
 	}
 	defer mongoClient.Disconnect()
 
-	// Initialize user repository
+	// Initialize repositories
 	userRepo := user.NewRepository(mongoClient.Database)
 
 	// Create context with timeout
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
 	// Check if admin user already exists
 	existingAdmin, _ := userRepo.FindByEmail(ctx, cfg.Admin.Email)
 	if existingAdmin != nil {
@@ -52,7 +51,7 @@ func main() {
 		logger.FatalWithErr("Failed to hash password", err)
 	}
 
-	// Create admin user
+	// Create admin user with admin role
 	adminUser := &domain.User{
 		Username:  cfg.Admin.Username,
 		Email:     cfg.Admin.Email,
@@ -70,5 +69,6 @@ func main() {
 	logger.Infof("  Username: %s", adminUser.Username)
 	logger.Infof("  Email: %s", adminUser.Email)
 	logger.Infof("  Password: %s", cfg.Admin.Password)
+	logger.Infof("  Role: Admin")
 	logger.Infof("  ID: %s", adminUser.ID.Hex())
 }

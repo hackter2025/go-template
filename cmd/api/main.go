@@ -2,20 +2,42 @@ package main
 
 import (
 	"context"
-	"go-template-backend/internal/app/auth"
-	"go-template-backend/internal/app/user"
-	"go-template-backend/internal/config"
-	"go-template-backend/internal/logger"
-	customMiddleware "go-template-backend/internal/middleware"
-	"go-template-backend/internal/platform/mongodb"
+	"e-document-backend/internal/app/auth"
+	"e-document-backend/internal/app/user"
+	"e-document-backend/internal/config"
+	"e-document-backend/internal/logger"
+	customMiddleware "e-document-backend/internal/middleware"
+	"e-document-backend/internal/platform/mongodb"
 	"net/http"
 	"os"
 	"os/signal"
 	"time"
 
+	_ "e-document-backend/docs" // Import generated docs
+
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	echoSwagger "github.com/swaggo/echo-swagger"
 )
+
+//	@title			E-Document API
+//	@version		1.0
+//	@description	API for E-Document Management System
+//	@termsOfService	http://swagger.io/terms/
+
+//	@contact.name	API Support
+//	@contact.email	support@edocument.com
+
+//	@license.name	Apache 2.0
+//	@license.url	http://www.apache.org/licenses/LICENSE-2.0.html
+
+//	@host		localhost:5000
+//	@BasePath	/api
+
+//	@securityDefinitions.apikey	BearerAuth
+//	@in							header
+//	@name						Authorization
+//	@description				Type "Bearer" followed by a space and JWT token.
 
 func main() {
 	// Load configuration
@@ -33,7 +55,21 @@ func main() {
 
 	// Middleware
 	e.Use(middleware.Recover())
-	e.Use(middleware.CORS())
+	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
+		AllowOrigins: []string{"http://localhost:5173"}, // ⚠️ ต้องระบุ origin ชัดเจน ไม่ใช่ "*"
+		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch},
+		AllowHeaders: []string{
+			echo.HeaderOrigin,
+			echo.HeaderContentType,
+			echo.HeaderAccept,
+			echo.HeaderAuthorization,
+			"ngrok-skip-browser-warning",
+		},
+		AllowCredentials: true,
+		ExposeHeaders: []string{
+			"Set-Cookie",
+		},
+	}))
 
 	// Request ID middleware (adds unique ID to each request)
 	e.Use(customMiddleware.RequestIDMiddleware())
@@ -72,6 +108,9 @@ func main() {
 	// API routes
 	api := e.Group("/api")
 
+	// Swagger documentation
+	e.GET("/swagger/*", echoSwagger.WrapHandler)
+
 	// Health check endpoint
 	api.GET("/health", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]interface{}{
@@ -85,16 +124,9 @@ func main() {
 	})
 
 	// Register user routes
-	userHandler.RegisterRoutes(api,customMiddleware.AuthMiddleware(authService))
-
+	userHandler.RegisterRoutes(api, customMiddleware.AuthMiddleware(authService))
 	// Register auth routes (with middleware for protected routes)
 	authHandler.RegisterRoutes(api, customMiddleware.AuthMiddleware(authService))
-
-	// You can add more protected routes here with auth middleware
-	// Example:
-	// protected := api.Group("")
-	// protected.Use(customMiddleware.AuthMiddleware(authService))
-	// protected.GET("/protected", someHandler)
 
 	// Start server
 	go func() {
@@ -103,7 +135,7 @@ func main() {
 		}
 	}()
 
-	logger.Infof("Server started on port %s", cfg.Server.Port)
+	logger.Infof("Server started on port %s \n swagger available at http://localhost:%s/swagger/index.html", cfg.Server.Port, cfg.Server.Port)
 
 	// Wait for interrupt signal to gracefully shutdown the server
 	quit := make(chan os.Signal, 1)

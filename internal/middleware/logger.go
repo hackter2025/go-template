@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"bytes"
-	"go-template-backend/internal/logger"
+	"e-document-backend/internal/logger"
 	"encoding/json"
 	"io"
 	"time"

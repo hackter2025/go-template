@@ -2,7 +2,7 @@ package mongodb
 
 import (
 	"context"
-	"go-template-backend/internal/logger"
+	"e-document-backend/internal/logger"
 	"fmt"
 	"time"
 

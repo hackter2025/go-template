@@ -2,19 +2,25 @@ package user
 
 import (
 	"context"
-	"go-template-backend/internal/domain"
-	"go-template-backend/internal/util"
+	"e-document-backend/internal/domain"
+	"e-document-backend/internal/util"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	dbTimeout = 5 * time.Second // Database operation timeout
 )
 
 // Service defines the interface for user business logic
 type Service interface {
 	CreateUser(ctx context.Context, req domain.CreateUserRequest) (*domain.UserResponse, error)
 	GetUserByID(ctx context.Context, id string) (*domain.UserResponse, error)
-	GetAllUsers(ctx context.Context, page, limit int) ([]domain.UserResponse, int, error)
+	GetAllUsers(ctx context.Context, page, limit int, search string, currentUserID string) ([]domain.UserResponse, int, error)
 	UpdateUser(ctx context.Context, id string, req domain.UpdateUserRequest) (*domain.UserResponse, error)
 	DeleteUser(ctx context.Context, id string) error
 }
@@ -31,110 +37,128 @@ func NewService(repo Repository) Service {
 	}
 }
 
-// CreateUser creates a new user
+// NOTE CreateUser creates a new user
 func (s *service) CreateUser(ctx context.Context, req domain.CreateUserRequest) (*domain.UserResponse, error) {
+	// Create context with timeout for database operations
+	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+
 	// Normalize email and username to lowercase for consistent checking
 	normalizedEmail := strings.ToLower(strings.TrimSpace(req.Email))
 	normalizedUsername := strings.ToLower(strings.TrimSpace(req.Username))
 
 	// Check if user with email already exists
-	fmt.Printf(normalizedEmail)
-	existingEmail, _ := s.repo.FindByEmail(ctx, normalizedEmail)
+	existingEmail, _ := s.repo.FindByEmail(dbCtx, normalizedEmail)
 	if existingEmail != nil {
-		return nil, util.ErrorResponse(
-			"Email already exists",
-			util.EMAIL_ALREADY_EXISTS,
-			400,
-			fmt.Sprintf("user with email %s already exists", normalizedEmail),
-		)
+		return nil, util.NewAlreadyExistsError("User", "email", normalizedEmail)
 	}
 
 	// Check if user with username already exists
-	existingUsername, _ := s.repo.FindByUsername(ctx, normalizedUsername)
+	existingUsername, _ := s.repo.FindByUsername(dbCtx, normalizedUsername)
 	if existingUsername != nil {
-		return nil, util.ErrorResponse(
-			"Username already exists",
-			util.USER_ALREADY_EXISTS,
-			400,
-			fmt.Sprintf("user with username %s already exists", normalizedUsername),
-		)
+		return nil, util.NewAlreadyExistsError("User", "username", normalizedUsername)
+	}
+
+	// Validate role
+	if !req.Role.IsValid() {
+		return nil, util.NewInvalidInputError("Role", "must be Director, DepartmentManager, SectorManager, or Employee")
 	}
 
 	// Hash the password
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
-		return nil, util.ErrorResponse(
-			"Failed to hash password",
-			util.INTERNAL_SERVER_ERROR,
-			500,
-			err.Error(),
-		)
+		return nil, util.NewInternalError(fmt.Sprintf("failed to hash password: %v", err))
 	}
 
 	// Create user object
 	user := &domain.User{
-		Username: normalizedUsername,
-		Email:    normalizedEmail,
-		Password: string(hashedPassword),
+		Username:     normalizedUsername,
+		Email:        normalizedEmail,
+		Password:     string(hashedPassword),
+		Role:         req.Role,
+		Phone:        req.Phone,
+		FirstName:    req.FirstName,
+		LastName:     req.LastName,
+		DepartmentID: req.DepartmentID,
+		SectorID:     req.SectorID,
 	}
 
 	// Save to database
-	if err := s.repo.Create(ctx, user); err != nil {
-		return nil, util.ErrorResponse(
-			"Failed to create user",
-			util.DATABASE_ERROR,
-			500,
-			err.Error(),
-		)
+	if err := s.repo.Create(dbCtx, user); err != nil {
+		return nil, util.NewDatabaseError("create user", err)
 	}
 
 	response := user.ToResponse()
 	return &response, nil
 }
 
-// GetUserByID retrieves a user by ID
+// NOTE GetUserByID retrieves a user by ID
 func (s *service) GetUserByID(ctx context.Context, id string) (*domain.UserResponse, error) {
-	user, err := s.repo.FindByID(ctx, id)
+	// Create context with timeout for database operations
+	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+
+	user, err := s.repo.FindByID(dbCtx, id)
 	if err != nil {
-		return nil, util.ErrorResponse(
-			"User not found",
-			util.USER_NOT_FOUND,
-			404,
-			fmt.Sprintf("user with id %s not found", id),
-		)
+		return nil, util.NewNotFoundError("User", id)
 	}
 
 	response := user.ToResponse()
 	return &response, nil
 }
 
-// GetAllUsers retrieves all users with pagination
-func (s *service) GetAllUsers(ctx context.Context, page, limit int) ([]domain.UserResponse, int, error) {
-	// Get total count
-	total, err := s.repo.Count(ctx)
-	if err != nil {
-		return nil, 0, util.ErrorResponse(
-			"Failed to count users",
-			util.DATABASE_ERROR,
-			500,
-			err.Error(),
-		)
-	}
+// NOTE GetAllUsers retrieves all users with pagination (excluding current user)
+func (s *service) GetAllUsers(ctx context.Context, page, limit int, search string, currentUserID string) ([]domain.UserResponse, int, error) {
+	// Create context with timeout for database operations
+	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
 
 	// Calculate skip
 	skip := (page - 1) * limit
 
-	// Get paginated users
-	users, err := s.repo.FindWithPagination(ctx, skip, limit)
-	if err != nil {
+	// Use WaitGroup and channels to run count and find in parallel
+	var wg sync.WaitGroup
+	var total int
+	var users []domain.User
+	var countErr, findErr error
+
+	wg.Add(2)
+
+	// Get total count in parallel (excluding current user)
+	go func() {
+		defer wg.Done()
+		total, countErr = s.repo.Count(dbCtx, search, currentUserID)
+	}()
+
+	// Get paginated users in parallel (excluding current user)
+	go func() {
+		defer wg.Done()
+		users, findErr = s.repo.FindAll(dbCtx, skip, limit, search, currentUserID)
+	}()
+
+	// Wait for both operations to complete
+	wg.Wait()
+
+	// Check for errors
+	if countErr != nil {
+		return nil, 0, util.ErrorResponse(
+			"Failed to count users",
+			util.DATABASE_ERROR,
+			500,
+			countErr.Error(),
+		)
+	}
+
+	if findErr != nil {
 		return nil, 0, util.ErrorResponse(
 			"Failed to fetch users",
 			util.DATABASE_ERROR,
 			500,
-			err.Error(),
+			findErr.Error(),
 		)
 	}
 
+	// Convert to responses
 	responses := make([]domain.UserResponse, len(users))
 	for i, user := range users {
 		responses[i] = user.ToResponse()
@@ -145,8 +169,12 @@ func (s *service) GetAllUsers(ctx context.Context, page, limit int) ([]domain.Us
 
 // UpdateUser updates a user by ID
 func (s *service) UpdateUser(ctx context.Context, id string, req domain.UpdateUserRequest) (*domain.UserResponse, error) {
+	// Create context with timeout for database operations
+	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+
 	// Check if user exists
-	existingUser, err := s.repo.FindByID(ctx, id)
+	existingUser, err := s.repo.FindByID(dbCtx, id)
 	if err != nil {
 		return nil, util.ErrorResponse(
 			"User not found",
@@ -160,7 +188,7 @@ func (s *service) UpdateUser(ctx context.Context, id string, req domain.UpdateUs
 	if req.Email != "" {
 		normalizedEmail := strings.ToLower(strings.TrimSpace(req.Email))
 		if normalizedEmail != existingUser.Email {
-			emailUser, _ := s.repo.FindByEmail(ctx, normalizedEmail)
+			emailUser, _ := s.repo.FindByEmail(dbCtx, normalizedEmail)
 			if emailUser != nil {
 				return nil, util.ErrorResponse(
 					"Email already exists",
@@ -177,7 +205,7 @@ func (s *service) UpdateUser(ctx context.Context, id string, req domain.UpdateUs
 	if req.Username != "" {
 		normalizedUsername := strings.ToLower(strings.TrimSpace(req.Username))
 		if normalizedUsername != existingUser.Username {
-			usernameUser, _ := s.repo.FindByUsername(ctx, normalizedUsername)
+			usernameUser, _ := s.repo.FindByUsername(dbCtx, normalizedUsername)
 			if usernameUser != nil {
 				return nil, util.ErrorResponse(
 					"Username already exists",
@@ -190,8 +218,50 @@ func (s *service) UpdateUser(ctx context.Context, id string, req domain.UpdateUs
 		}
 	}
 
+	// Check if role is being changed and validate it
+	if req.Role != "" {
+		if !req.Role.IsValid() {
+			return nil, util.ErrorResponse(
+				"Invalid role",
+				util.INVALID_INPUT,
+				400,
+				"role must be Director, DepartmentManager, SectorManager, or Employee",
+			)
+		}
+		existingUser.Role = req.Role
+	}
+
+	// Update phone if provided
+	if req.Phone != "" {
+		existingUser.Phone = req.Phone
+	}
+
+	// Update first name if provided
+	if req.FirstName != "" {
+		existingUser.FirstName = req.FirstName
+	}
+
+	// Update last name if provided
+	if req.LastName != "" {
+		existingUser.LastName = req.LastName
+	}
+
+	// Update password if provided
+	if req.Password != "" {
+		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, util.ErrorResponse(
+				"Failed to hash password",
+				util.INTERNAL_SERVER_ERROR,
+				500,
+				err.Error(),
+			)
+		}
+		existingUser.Password = string(hashedPassword)
+	}
+
 	// Update in database
-	if err := s.repo.Update(ctx, id, existingUser); err != nil {
+	if err := s.repo.Update(dbCtx, id, existingUser); err != nil {
 		return nil, util.ErrorResponse(
 			"Failed to update user",
 			util.DATABASE_ERROR,
@@ -201,7 +271,7 @@ func (s *service) UpdateUser(ctx context.Context, id string, req domain.UpdateUs
 	}
 
 	// Fetch updated user
-	updatedUser, err := s.repo.FindByID(ctx, id)
+	updatedUser, err := s.repo.FindByID(dbCtx, id)
 	if err != nil {
 		return nil, util.ErrorResponse(
 			"Failed to fetch updated user",
@@ -217,8 +287,12 @@ func (s *service) UpdateUser(ctx context.Context, id string, req domain.UpdateUs
 
 // DeleteUser deletes a user by ID
 func (s *service) DeleteUser(ctx context.Context, id string) error {
+	// Create context with timeout for database operations
+	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+
 	// Check if user exists first
-	_, err := s.repo.FindByID(ctx, id)
+	_, err := s.repo.FindByID(dbCtx, id)
 	if err != nil {
 		return util.ErrorResponse(
 			"User not found",
@@ -228,7 +302,7 @@ func (s *service) DeleteUser(ctx context.Context, id string) error {
 		)
 	}
 
-	if err := s.repo.Delete(ctx, id); err != nil {
+	if err := s.repo.Delete(dbCtx, id); err != nil {
 		return util.ErrorResponse(
 			"Failed to delete user",
 			util.DATABASE_ERROR,

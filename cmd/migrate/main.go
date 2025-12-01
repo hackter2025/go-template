@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
-	"go-template-backend/internal/config"
-	"go-template-backend/internal/migration"
-	"go-template-backend/internal/platform/mongodb"
-	"go-template-backend/migrations"
+	"e-document-backend/internal/config"
+	"e-document-backend/internal/migration"
+	"e-document-backend/internal/platform/mongodb"
+	"e-document-backend/migrations"
 	"flag"
 	"log"
 	"os"
